@@ -1515,7 +1515,15 @@ export default function PPDBPage() {
 
       {/* Subtle Footer note */}
       <footer className="relative z-10 text-center text-[11px] text-gray-700 font-medium py-2">
-        KB &amp; TK Istiqamah Bandung &copy; {new Date().getFullYear()} · Portal Resmi SPMB Online
+        KB &amp; TK Istiqamah Bandung &copy; {new Date().getFullYear()} · Portal Resmi SPMB Online · Powered by{' '}
+        <a
+          href="https://elevore.web.id"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-bold text-gray-900 hover:text-emerald-600 transition-colors underline-offset-2 hover:underline"
+        >
+          elevore
+        </a>
       </footer>
     </div>
   )

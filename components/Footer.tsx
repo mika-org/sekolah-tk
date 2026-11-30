@@ -110,8 +110,22 @@ export default function Footer() {
         </div>
 
         {/* Bottom Bar */}
-        <div className="pt-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs font-semibold text-white/60">
-          <p>&copy; {new Date().getFullYear()} KB &amp; TK Istiqamah Bandung. Hak Cipta Dilindungi.</p>
+        <div className="pt-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs font-semibold text-white/60 text-center sm:text-left">
+          <div className="flex flex-col sm:flex-row items-center gap-1.5 sm:gap-3">
+            <p>&copy; {new Date().getFullYear()} KB &amp; TK Istiqamah Bandung. Hak Cipta Dilindungi.</p>
+            <span className="hidden sm:inline text-white/30">•</span>
+            <p className="text-white/70">
+              Powered by{' '}
+              <a
+                href="https://elevore.web.id"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-bold text-white hover:text-emerald-400 transition-colors underline-offset-2 hover:underline"
+              >
+                elevore
+              </a>
+            </p>
+          </div>
           <div className="flex items-center gap-4 text-[11px]">
             <span>Terakreditasi A (Unggul)</span>
             <span>•</span>
