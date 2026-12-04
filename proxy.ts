@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { decodeJWT, isJWTExpired } from '@/lib/jwt'
 
-export async function middleware(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const token = request.cookies.get('sekolah_tk_token')?.value
   const user = token ? await decodeJWT(token) : null
 
