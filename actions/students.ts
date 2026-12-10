@@ -2,6 +2,48 @@
 
 import { prisma } from '@/lib/prisma'
 import { requireSessionRole, getSessionUser } from '@/lib/auth/session'
+import { computeStudentBerkasInfo, EMPTY_BERKAS_INFO } from '@/lib/student-documents-status'
+
+async function attachBerkasInfoToStudents<T extends { nama?: string | null; nik?: string | null }>(
+  students: T[]
+): Promise<Array<T & { berkas_info: ReturnType<typeof computeStudentBerkasInfo> }>> {
+  if (students.length === 0) return []
+
+  const ppdbRecords = await prisma.ppdb.findMany({
+    select: {
+      id: true,
+      student_name: true,
+      child_details: true,
+      ppdb_documents_tk: { select: { type: true, file_url: true } },
+      payments_tk: { select: { proof: true } },
+    },
+  })
+
+  const ppdbMap = new Map<string, ReturnType<typeof computeStudentBerkasInfo>>()
+  for (const p of ppdbRecords) {
+    const info = computeStudentBerkasInfo(p.ppdb_documents_tk, p.payments_tk)
+    const nameKey = (p.student_name || '').trim().toLowerCase()
+    if (nameKey) {
+      const prev = ppdbMap.get(nameKey)
+      if (!prev || info.total_files > prev.total_files) ppdbMap.set(nameKey, info)
+    }
+    const cd = p.child_details as Record<string, any> | null
+    if (cd?.nik) {
+      const nikKey = String(cd.nik).trim()
+      const prev = ppdbMap.get(nikKey)
+      if (!prev || info.total_files > prev.total_files) ppdbMap.set(nikKey, info)
+    }
+  }
+
+  return students.map((s) => {
+    const byNik = s.nik ? ppdbMap.get(String(s.nik).trim()) : undefined
+    const byName = s.nama ? ppdbMap.get(s.nama.trim().toLowerCase()) : undefined
+    return {
+      ...s,
+      berkas_info: byNik || byName || EMPTY_BERKAS_INFO,
+    }
+  })
+}
 
 export interface StudentFullDetailResponse {
   success: boolean
@@ -142,11 +184,12 @@ export async function getTeacherPlottedClassAndStudents(): Promise<TeacherPlotte
           orderBy: { nama: 'asc' },
         }),
       ])
+      const enrichedStudents = await attachBerkasInfoToStudents(allStudents)
       return {
         success: true,
         isTeacher: false,
         classes: JSON.parse(JSON.stringify(allClasses)),
-        students: JSON.parse(JSON.stringify(allStudents)),
+        students: JSON.parse(JSON.stringify(enrichedStudents)),
       }
     }
 
@@ -215,12 +258,14 @@ export async function getTeacherPlottedClassAndStudents(): Promise<TeacherPlotte
       orderBy: { nama: 'asc' },
     })
 
+    const enrichedStudents = await attachBerkasInfoToStudents(students)
+
     return {
       success: true,
       isTeacher: true,
       teacher: JSON.parse(JSON.stringify(teacher)),
       classes: JSON.parse(JSON.stringify(classes)),
-      students: JSON.parse(JSON.stringify(students)),
+      students: JSON.parse(JSON.stringify(enrichedStudents)),
     }
   } catch (err: any) {
     console.error('getTeacherPlottedClassAndStudents error:', err)

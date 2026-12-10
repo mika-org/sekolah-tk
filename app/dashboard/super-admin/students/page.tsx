@@ -3,6 +3,9 @@
 import React, { useState, useEffect, useMemo } from 'react'
 import { createClient } from '@/lib/database/client'
 import { getStudentFullDetail } from '@/actions/students'
+import { downloadStudentDocumentsZip } from '@/lib/download-student-documents'
+import { exportStudentsWithBerkasToExcel } from '@/lib/export-students-excel'
+import { EMPTY_BERKAS_INFO, formatDocumentTypeLabel } from '@/lib/student-documents-status'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -41,6 +44,9 @@ import {
   ArrowUpRight,
   Globe,
   UploadCloud,
+  FolderDown,
+  Loader2,
+  FileSpreadsheet,
 } from 'lucide-react'
 import Link from 'next/link'
 import { toast } from 'sonner'
@@ -126,11 +132,13 @@ export default function MasterMuridPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const [downloadingZip, setDownloadingZip] = useState(false)
   // Search, Filter & Pagination
   const [search, setSearch] = useState('')
   const [classFilter, setClassFilter] = useState('all')
   const [statusFilter, setStatusFilter] = useState('all')
   const [sourceFilter, setSourceFilter] = useState('all')
+  const [berkasFilter, setBerkasFilter] = useState('all')
   const [currentPage, setCurrentPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
 
@@ -373,9 +381,30 @@ export default function MasterMuridPage() {
         sourceFilter === 'all'
           ? true
           : s.source === sourceFilter
-      return matchSearch && matchClass && matchStatus && matchSource
+      const berkas = s.berkas_info || EMPTY_BERKAS_INFO
+      const matchBerkas =
+        berkasFilter === 'all'
+          ? true
+          : berkasFilter === 'has_files'
+          ? berkas.total_files > 0
+          : berkas.status === berkasFilter
+      return matchSearch && matchClass && matchStatus && matchSource && matchBerkas
     })
-  }, [students, search, classFilter, statusFilter, sourceFilter])
+  }, [students, search, classFilter, statusFilter, sourceFilter, berkasFilter])
+
+  const handleDownloadAllDocs = async () => {
+    if (downloadingZip) return
+    setDownloadingZip(true)
+    try {
+      await downloadStudentDocumentsZip({
+        classId: classFilter,
+        status: statusFilter,
+        scope: 'students',
+      })
+    } finally {
+      setDownloadingZip(false)
+    }
+  }
 
   const totalPages = Math.ceil(filtered.length / pageSize) || 1
   const paginatedStudents = useMemo(() => {
@@ -390,9 +419,32 @@ export default function MasterMuridPage() {
           <h1 className="text-3xl font-black text-primary-blue">Master Murid</h1>
           <p className="text-gray-500 font-semibold text-xs mt-1">Kelola data seluruh siswa KB & TK Istiqamah.</p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <Button onClick={loadData} variant="outline" className="border-gray-200 font-bold rounded-xl text-xs cursor-pointer gap-2">
             <RefreshCw size={14} /> Refresh
+          </Button>
+          <Button
+            onClick={() => exportStudentsWithBerkasToExcel(filtered, 'Data_Siswa_dan_Status_Berkas')}
+            disabled={loading || filtered.length === 0}
+            variant="outline"
+            className="border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-extrabold rounded-xl text-xs cursor-pointer gap-2"
+            title="Unduh rekap data siswa beserta status kelengkapan berkas dalam format Excel (.xlsx)"
+          >
+            <FileSpreadsheet size={14} /> Download Excel
+          </Button>
+          <Button
+            onClick={handleDownloadAllDocs}
+            disabled={downloadingZip}
+            variant="outline"
+            className="border-primary-blue/25 bg-primary-blue/5 hover:bg-primary-blue/10 text-primary-blue font-extrabold rounded-xl text-xs cursor-pointer gap-2"
+            title="Unduh semua berkas siswa dalam format ZIP (per folder Kelas & Nama Siswa)"
+          >
+            {downloadingZip ? <Loader2 size={14} className="animate-spin" /> : <FolderDown size={14} />}
+            {downloadingZip
+              ? 'Menyiapkan ZIP...'
+              : classFilter !== 'all'
+              ? 'Download Berkas Filter (ZIP)'
+              : 'Download Semua Berkas (ZIP)'}
           </Button>
           <Button onClick={() => { setForm(initForm); setCreateOpen(true) }}
             className="bg-primary-green hover:bg-primary-green/90 text-white font-extrabold rounded-xl text-xs cursor-pointer gap-2 shadow-sm">
@@ -535,6 +587,27 @@ export default function MasterMuridPage() {
             </Select>
 
             <Select
+              value={berkasFilter}
+              onValueChange={(val) => {
+                if (val) {
+                  setBerkasFilter(val)
+                  setCurrentPage(1)
+                }
+              }}
+            >
+              <SelectTrigger className="h-9 w-40 bg-[#F8F6F2] border-transparent rounded-xl text-xs font-semibold">
+                <SelectValue placeholder="Status Berkas" />
+              </SelectTrigger>
+              <SelectContent className="rounded-xl">
+                <SelectItem value="all">Semua Berkas</SelectItem>
+                <SelectItem value="has_files">Ada Berkas</SelectItem>
+                <SelectItem value="lengkap">Berkas Lengkap</SelectItem>
+                <SelectItem value="sebagian">Berkas Sebagian</SelectItem>
+                <SelectItem value="belum">Belum Ada Berkas</SelectItem>
+              </SelectContent>
+            </Select>
+
+            <Select
               value={statusFilter}
               onValueChange={(val) => {
                 if (val) {
@@ -579,6 +652,7 @@ export default function MasterMuridPage() {
                     <th className="p-4">NISN</th>
                     <th className="p-4">Kelas</th>
                     <th className="p-4">L/P</th>
+                    <th className="p-4">Status Berkas</th>
                     <th className="p-4">Status</th>
                     <th className="p-4 pr-8 text-right">Aksi</th>
                   </tr>
@@ -631,6 +705,36 @@ export default function MasterMuridPage() {
                         <Badge className={`border-none font-bold rounded-full px-2 py-0.5 text-[10px] ${s.jenis_kelamin === 'P' ? 'bg-pink-100 text-pink-700' : 'bg-blue-100 text-blue-700'}`}>
                           {s.jenis_kelamin === 'P' ? 'Perempuan' : 'Laki-laki'}
                         </Badge>
+                      </td>
+                      <td className="p-4">
+                        {(() => {
+                          const berkas = s.berkas_info || EMPTY_BERKAS_INFO
+                          const badgeStyle =
+                            berkas.status === 'lengkap'
+                              ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                              : berkas.status === 'sebagian'
+                              ? 'bg-amber-100 text-amber-800 border-amber-200'
+                              : 'bg-gray-100 text-gray-500 border-gray-200'
+                          const docSummary =
+                            berkas.document_types.length > 0
+                              ? berkas.document_types.map(formatDocumentTypeLabel).join(', ')
+                              : berkas.has_payment_proof
+                              ? 'Bukti Pembayaran'
+                              : 'Belum ada file'
+                          return (
+                            <div className="flex flex-col items-start gap-1" title={docSummary}>
+                              <Badge className={cn('font-bold rounded-full px-2.5 py-0.5 text-[10px] border', badgeStyle)}>
+                                {berkas.label}
+                                {berkas.total_files > 0 ? ` (${berkas.total_files})` : ''}
+                              </Badge>
+                              {berkas.total_files > 0 && (
+                                <span className="text-[10px] text-gray-400 font-medium max-w-[140px] truncate">
+                                  {docSummary}
+                                </span>
+                              )}
+                            </div>
+                          )
+                        })()}
                       </td>
                       <td className="p-4">
                         <StatusBadge status={s.status === 'active' ? 'active' : 'inactive'} customLabel={s.status === 'active' ? 'Aktif' : 'Nonaktif'} />

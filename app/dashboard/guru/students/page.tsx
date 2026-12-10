@@ -3,6 +3,9 @@
 import React, { useState, useEffect, useMemo } from 'react'
 import Link from 'next/link'
 import { getTeacherPlottedClassAndStudents } from '@/actions/students'
+import { downloadStudentDocumentsZip } from '@/lib/download-student-documents'
+import { exportStudentsWithBerkasToExcel } from '@/lib/export-students-excel'
+import { EMPTY_BERKAS_INFO, formatDocumentTypeLabel } from '@/lib/student-documents-status'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -21,6 +24,9 @@ import {
   Sparkles,
   Search,
   ArrowUpRight,
+  FolderDown,
+  Loader2,
+  FileSpreadsheet,
 } from 'lucide-react'
 
 export default function GuruStudentsPage() {
@@ -28,6 +34,7 @@ export default function GuruStudentsPage() {
   const [classes, setClasses] = useState<any[]>([])
   const [teacher, setTeacher] = useState<any>(null)
   const [loading, setLoading] = useState(true)
+  const [downloadingZip, setDownloadingZip] = useState(false)
 
   // Search & Pagination
   const [searchQuery, setSearchQuery] = useState('')
@@ -108,13 +115,45 @@ export default function GuruStudentsPage() {
             {teacher?.nama && ` Pengajar: ${teacher.nama}.`}
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <Button
             onClick={loadData}
             variant="outline"
             className="border-gray-200 font-bold rounded-xl text-xs cursor-pointer gap-2"
           >
             <RefreshCw size={14} /> Refresh
+          </Button>
+          <Button
+            onClick={() =>
+              exportStudentsWithBerkasToExcel(
+                filteredStudents,
+                `Data_Siswa_Kelas_${classes.map((c) => c.nama).join('_').replace(/\s+/g, '_') || 'Binaan'}`
+              )
+            }
+            disabled={loading || filteredStudents.length === 0}
+            variant="outline"
+            className="border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-extrabold rounded-xl text-xs cursor-pointer gap-2"
+            title="Unduh data murid kelas binaan beserta status berkas dalam format Excel (.xlsx)"
+          >
+            <FileSpreadsheet size={14} /> Download Excel
+          </Button>
+          <Button
+            onClick={async () => {
+              if (downloadingZip) return
+              setDownloadingZip(true)
+              try {
+                await downloadStudentDocumentsZip({ scope: 'students' })
+              } finally {
+                setDownloadingZip(false)
+              }
+            }}
+            disabled={downloadingZip || students.length === 0}
+            variant="outline"
+            className="border-primary-blue/25 bg-primary-blue/5 hover:bg-primary-blue/10 text-primary-blue font-extrabold rounded-xl text-xs cursor-pointer gap-2"
+            title="Unduh berkas semua siswa di kelas binaan dalam format ZIP (per folder Kelas & Nama Siswa)"
+          >
+            {downloadingZip ? <Loader2 size={14} className="animate-spin" /> : <FolderDown size={14} />}
+            {downloadingZip ? 'Menyiapkan ZIP...' : 'Download Berkas (ZIP)'}
           </Button>
           <Link
             href="/dashboard/guru/grades"
@@ -282,6 +321,7 @@ export default function GuruStudentsPage() {
                     <th className="py-4 px-6">Nama Murid</th>
                     <th className="py-4 px-6">L/P</th>
                     <th className="py-4 px-6">NISN / NIK</th>
+                    <th className="py-4 px-6">Status Berkas</th>
                     <th className="py-4 px-6">Orang Tua / Wali</th>
                     <th className="py-4 px-6">Kontak HP / WA</th>
                     <th className="py-4 px-6">Alamat</th>
@@ -338,6 +378,36 @@ export default function GuruStudentsPage() {
                         <td className="py-4 px-6 font-mono text-[11px] text-gray-600">
                           <div>NISN: {s.nisn || '-'}</div>
                           <div className="text-[10px] text-gray-400">NIK: {s.nik || '-'}</div>
+                        </td>
+                        <td className="py-4 px-6">
+                          {(() => {
+                            const berkas = s.berkas_info || EMPTY_BERKAS_INFO
+                            const badgeStyle =
+                              berkas.status === 'lengkap'
+                                ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                                : berkas.status === 'sebagian'
+                                ? 'bg-amber-100 text-amber-800 border-amber-200'
+                                : 'bg-gray-100 text-gray-500 border-gray-200'
+                            const docSummary =
+                              berkas.document_types.length > 0
+                                ? berkas.document_types.map(formatDocumentTypeLabel).join(', ')
+                                : berkas.has_payment_proof
+                                ? 'Bukti Pembayaran'
+                                : 'Belum ada file'
+                            return (
+                              <div className="flex flex-col items-start gap-1" title={docSummary}>
+                                <Badge className={`font-bold rounded-full px-2.5 py-0.5 text-[10px] border ${badgeStyle}`}>
+                                  {berkas.label}
+                                  {berkas.total_files > 0 ? ` (${berkas.total_files})` : ''}
+                                </Badge>
+                                {berkas.total_files > 0 && (
+                                  <span className="text-[10px] text-gray-400 font-medium max-w-[140px] truncate">
+                                    {docSummary}
+                                  </span>
+                                )}
+                              </div>
+                            )
+                          })()}
                         </td>
                         <td className="py-4 px-6">
                           <div className="font-bold text-gray-700">

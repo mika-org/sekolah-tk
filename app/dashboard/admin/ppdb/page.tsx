@@ -6,6 +6,14 @@ import { toast } from 'sonner'
 import { createClient } from '@/lib/database/client'
 import { approvePPDB, resendCredentialsEmail, updatePPDB, type UpdatePPDBPayload } from '@/actions/admin'
 import { updatePpdbSchedule, verifyPpdbPayment } from '@/actions/ppdb'
+import { downloadStudentDocumentsZip } from '@/lib/download-student-documents'
+import { exportPpdbRecapToExcel } from '@/lib/export-students-excel'
+import {
+  computeStudentBerkasInfo,
+  EMPTY_BERKAS_INFO,
+  formatDocumentTypeLabel,
+  type StudentBerkasInfo,
+} from '@/lib/student-documents-status'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -58,6 +66,8 @@ import {
   Globe,
   UploadCloud,
   Filter,
+  FolderDown,
+  Loader2,
 } from 'lucide-react'
 
 type SnapshotRecord = Record<string, unknown>
@@ -79,6 +89,8 @@ interface PPDBApplication {
   father_details?: SnapshotRecord | null
   mother_details?: SnapshotRecord | null
   development_health?: SnapshotRecord | null
+  berkas_info?: StudentBerkasInfo
+  kelas_nama?: string | null
 }
 
 interface GeneratedCredentials {
@@ -245,6 +257,8 @@ const supabase = createClient()
 export default function AdminPPDBPage() {
   const [ppdbList, setPpdbList] = useState<PPDBApplication[]>([])
   const [loading, setLoading] = useState(true)
+  const [downloadingZip, setDownloadingZip] = useState(false)
+  const [berkasFilter, setBerkasFilter] = useState('all')
   const [selectedApp, setSelectedApp] = useState<PPDBApplication | null>(null)
   
   // Credentials modal state
@@ -439,13 +453,60 @@ export default function AdminPPDBPage() {
 
   const loadData = useCallback(async () => {
     setLoading(true)
-    const { data, error } = await supabase
-      .from('ppdb_tk')
-      .select('*')
-      .order('created_at', { ascending: false })
+    const [ppdbRes, docsRes, paymentsRes, studentsRes] = await Promise.all([
+      supabase
+        .from('ppdb_tk')
+        .select('*')
+        .order('created_at', { ascending: false }),
+      supabase.from('ppdb_documents_tk').select('ppdb_id, type, file_url'),
+      supabase.from('payments_tk').select('ppdb_id, proof'),
+      fetch('/api/admin/data?table=students_tk_with_classes&limit=1000')
+        .then((r) => (r.ok ? r.json() : { data: [] }))
+        .catch(() => ({ data: [] })),
+    ])
 
-    if (!error && data) {
-      setPpdbList(data)
+    if (!ppdbRes.error && ppdbRes.data) {
+      const docsByPpdb = new Map<string, Array<{ type?: string | null; file_url?: string | null }>>()
+      for (const doc of (docsRes.data || []) as any[]) {
+        if (!doc.ppdb_id) continue
+        const arr = docsByPpdb.get(doc.ppdb_id) || []
+        arr.push(doc)
+        docsByPpdb.set(doc.ppdb_id, arr)
+      }
+
+      const paymentsByPpdb = new Map<string, Array<{ proof?: string | null }>>()
+      for (const pay of (paymentsRes.data || []) as any[]) {
+        if (!pay.ppdb_id || !pay.proof) continue
+        const arr = paymentsByPpdb.get(pay.ppdb_id) || []
+        arr.push(pay)
+        paymentsByPpdb.set(pay.ppdb_id, arr)
+      }
+
+      const classByNik = new Map<string, string>()
+      const classByName = new Map<string, string>()
+      for (const st of (studentsRes?.data || []) as any[]) {
+        const clsName = st.classes_tk?.nama
+        if (!clsName) continue
+        if (st.nik) classByNik.set(String(st.nik).trim(), clsName)
+        if (st.nama) classByName.set(String(st.nama).trim().toLowerCase(), clsName)
+      }
+
+      const enriched: PPDBApplication[] = (ppdbRes.data as PPDBApplication[]).map((app) => {
+        const cd = (app.child_details as Record<string, any>) || {}
+        const nik = cd.nik ? String(cd.nik).trim() : ''
+        const nameKey = (app.student_name || '').trim().toLowerCase()
+        const kelas_nama = (nik ? classByNik.get(nik) : undefined) || classByName.get(nameKey) || null
+        const berkas_info = computeStudentBerkasInfo(
+          docsByPpdb.get(app.id) || [],
+          paymentsByPpdb.get(app.id) || []
+        )
+        return {
+          ...app,
+          berkas_info,
+          kelas_nama,
+        }
+      })
+      setPpdbList(enriched)
     } else {
       setPpdbList([])
     }
@@ -845,9 +906,18 @@ export default function AdminPPDBPage() {
         app.student_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
         app.id.toLowerCase().includes(searchQuery.toLowerCase())
       const matchStatus = statusFilter === 'all' || app.status === statusFilter
-      return matchSearch && matchStatus
+      const berkas = app.berkas_info || EMPTY_BERKAS_INFO
+      const matchBerkas =
+        berkasFilter === 'all'
+          ? true
+          : berkasFilter === 'has_files'
+          ? berkas.total_files > 0
+          : berkasFilter === 'has_payment_proof'
+          ? berkas.has_payment_proof
+          : berkas.status === berkasFilter
+      return matchSearch && matchStatus && matchBerkas
     })
-  }, [ppdbList, searchQuery, statusFilter, sourceFilter])
+  }, [ppdbList, searchQuery, statusFilter, sourceFilter, berkasFilter])
 
   const totalPages = Math.ceil(filteredList.length / pageSize) || 1
   const paginatedList = useMemo(() => {
@@ -1047,7 +1117,34 @@ export default function AdminPPDBPage() {
           <h1 className="text-3xl font-black text-primary-blue">Kelola Pendaftar SPMB</h1>
           <p className="text-gray-500 font-semibold text-xs mt-1">Verifikasi berkas, jadwal observasi, serta pengukuran &amp; pengambilan seragam.</p>
         </div>
-        <div className="flex items-center space-x-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            onClick={() => exportPpdbRecapToExcel(ppdbList, 'Rekap_Keseluruhan_SPMB_dan_Berkas')}
+            disabled={loading || ppdbList.length === 0}
+            variant="outline"
+            className="border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-extrabold rounded-xl text-xs cursor-pointer gap-2"
+            title="Unduh rekap keseluruhan seluruh pendaftar SPMB (sudah & belum verifikasi) beserta status berkas & bukti transfer dalam format Excel (.xlsx)"
+          >
+            <FileSpreadsheet size={14} /> Rekap Keseluruhan (Excel)
+          </Button>
+          <Button
+            onClick={async () => {
+              if (downloadingZip) return
+              setDownloadingZip(true)
+              try {
+                await downloadStudentDocumentsZip({ scope: 'all', includePayments: true })
+              } finally {
+                setDownloadingZip(false)
+              }
+            }}
+            disabled={downloadingZip}
+            variant="outline"
+            className="border-primary-blue/25 bg-primary-blue/5 hover:bg-primary-blue/10 text-primary-blue font-extrabold rounded-xl text-xs cursor-pointer gap-2"
+            title="Unduh semua berkas & bukti transfer pendaftar (baik yang sudah maupun belum verifikasi) dalam format ZIP per folder Kelas & Nama"
+          >
+            {downloadingZip ? <Loader2 size={14} className="animate-spin" /> : <FolderDown size={14} />}
+            {downloadingZip ? 'Menyiapkan ZIP...' : 'Download Semua Berkas (ZIP)'}
+          </Button>
           <Button onClick={loadData} variant="outline" className="border-gray-200 hover:border-gray-300 font-bold rounded-xl text-xs cursor-pointer gap-2">
             <RefreshCw size={14} /> Muat Ulang Data
           </Button>
@@ -1250,6 +1347,28 @@ export default function AdminPPDBPage() {
               </Select>
 
               <Select
+                value={berkasFilter}
+                onValueChange={(val) => {
+                  if (val) {
+                    setBerkasFilter(val)
+                    setCurrentPage(1)
+                  }
+                }}
+              >
+                <SelectTrigger className="h-9 w-44 bg-[#F8F6F2] border-transparent rounded-xl text-xs font-semibold">
+                  <SelectValue placeholder="Status Berkas" />
+                </SelectTrigger>
+                <SelectContent className="rounded-xl">
+                  <SelectItem value="all">Semua Berkas</SelectItem>
+                  <SelectItem value="has_files">Ada Berkas / Bukti</SelectItem>
+                  <SelectItem value="has_payment_proof">Ada Bukti Transfer</SelectItem>
+                  <SelectItem value="lengkap">Berkas Lengkap</SelectItem>
+                  <SelectItem value="sebagian">Berkas Sebagian</SelectItem>
+                  <SelectItem value="belum">Belum Ada Berkas</SelectItem>
+                </SelectContent>
+              </Select>
+
+              <Select
                 value={statusFilter}
                 onValueChange={(val) => {
                   if (val) {
@@ -1285,6 +1404,7 @@ export default function AdminPPDBPage() {
                     <th className="p-4 pl-8">Nama Calon Siswa</th>
                     <th className="p-4">Tanggal Lahir</th>
                     <th className="p-4">Status PPDB</th>
+                    <th className="p-4">Status Berkas</th>
                     <th className="p-4">Pembayaran &amp; Kode Akses</th>
                     <th className="p-4 pr-8 text-right">Aksi</th>
                   </tr>
@@ -1336,6 +1456,41 @@ export default function AdminPPDBPage() {
                           })}
                         </td>
                         <td className="p-4">{getStatusBadge(app.status)}</td>
+                        <td className="p-4">
+                          {(() => {
+                            const berkas = app.berkas_info || EMPTY_BERKAS_INFO
+                            const badgeStyle =
+                              berkas.status === 'lengkap'
+                                ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                                : berkas.status === 'sebagian'
+                                ? 'bg-amber-100 text-amber-800 border-amber-200'
+                                : 'bg-gray-100 text-gray-500 border-gray-200'
+                            const docSummary = [
+                              ...(berkas.has_payment_proof ? ['Bukti Transfer'] : []),
+                              ...berkas.document_types
+                                .filter((t) => t !== 'bukti_pembayaran')
+                                .map(formatDocumentTypeLabel),
+                            ].join(', ')
+                            return (
+                              <div className="flex flex-col items-start gap-1" title={docSummary || 'Belum ada berkas'}>
+                                <Badge className={cn('font-bold rounded-full px-2.5 py-0.5 text-[10px] border', badgeStyle)}>
+                                  {berkas.label}
+                                  {berkas.total_files > 0 ? ` (${berkas.total_files})` : ''}
+                                </Badge>
+                                {berkas.has_payment_proof && (
+                                  <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.2 rounded border border-emerald-200">
+                                    Bukti Transfer ✓
+                                  </span>
+                                )}
+                                {berkas.document_types.length > 0 && (
+                                  <span className="text-[10px] text-gray-400 font-medium max-w-[150px] truncate">
+                                    {berkas.document_types.map(formatDocumentTypeLabel).join(', ')}
+                                  </span>
+                                )}
+                              </div>
+                            )
+                          })()}
+                        </td>
                         <td className="p-4">
                           <div className="space-y-1">
                             <div>

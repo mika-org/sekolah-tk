@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/database/server'
 import { requestHasRole } from '@/lib/auth/request'
+import { computeStudentBerkasInfo, EMPTY_BERKAS_INFO } from '@/lib/student-documents-status'
 
 // Generic admin data fetch endpoint
 // Query params:
@@ -113,21 +114,68 @@ export async function GET(req: NextRequest) {
     }
 
     if (table === 'students_tk_with_classes' && data) {
-      const { data: ppdbList } = await supabase
-        .from('ppdb_tk')
-        .select('id, student_name, child_details')
+      const [{ data: ppdbList }, { data: docsList }, { data: paymentsList }] = await Promise.all([
+        supabase.from('ppdb_tk').select('id, student_name, child_details'),
+        supabase.from('ppdb_documents_tk').select('ppdb_id, type, file_url'),
+        supabase.from('payments_tk').select('ppdb_id, proof'),
+      ])
 
-      const ppdbMap = new Map<string, { isImport: boolean; importDate?: string }>()
+      const docsByPpdb = new Map<string, Array<{ type?: string | null; file_url?: string | null }>>()
+      if (docsList) {
+        for (const doc of docsList as any[]) {
+          if (!doc.ppdb_id) continue
+          const arr = docsByPpdb.get(doc.ppdb_id) || []
+          arr.push(doc)
+          docsByPpdb.set(doc.ppdb_id, arr)
+        }
+      }
+
+      const paymentsByPpdb = new Map<string, Array<{ proof?: string | null }>>()
+      if (paymentsList) {
+        for (const pay of paymentsList as any[]) {
+          if (!pay.ppdb_id || !pay.proof) continue
+          const arr = paymentsByPpdb.get(pay.ppdb_id) || []
+          arr.push(pay)
+          paymentsByPpdb.set(pay.ppdb_id, arr)
+        }
+      }
+
+      type PpdbSummary = {
+        id: string
+        isImport: boolean
+        importDate?: string
+        berkas_info: ReturnType<typeof computeStudentBerkasInfo>
+      }
+
+      const ppdbMap = new Map<string, PpdbSummary>()
       if (ppdbList) {
-        for (const p of ppdbList) {
+        for (const p of ppdbList as any[]) {
           const cd = (p.child_details as any) || {}
           const isImp = Boolean(cd.imported === true || cd.import_date || cd.imported === 'true')
+          const berkas_info = computeStudentBerkasInfo(
+            docsByPpdb.get(p.id) || [],
+            paymentsByPpdb.get(p.id) || []
+          )
+          const entry: PpdbSummary = {
+            id: p.id,
+            isImport: isImp,
+            importDate: cd.import_date,
+            berkas_info,
+          }
+
           const keyName = (p.student_name || '').trim().toLowerCase()
           if (keyName) {
-            ppdbMap.set(keyName, { isImport: isImp, importDate: cd.import_date })
+            const existing = ppdbMap.get(keyName)
+            if (!existing || berkas_info.total_files > existing.berkas_info.total_files) {
+              ppdbMap.set(keyName, entry)
+            }
           }
           if (cd.nik) {
-            ppdbMap.set(String(cd.nik).trim(), { isImport: isImp, importDate: cd.import_date })
+            const keyNik = String(cd.nik).trim()
+            const existing = ppdbMap.get(keyNik)
+            if (!existing || berkas_info.total_files > existing.berkas_info.total_files) {
+              ppdbMap.set(keyNik, entry)
+            }
           }
         }
       }
@@ -141,6 +189,7 @@ export async function GET(req: NextRequest) {
           ...student,
           source,
           import_date: match?.importDate || null,
+          berkas_info: match?.berkas_info || EMPTY_BERKAS_INFO,
         }
       })
       return NextResponse.json({ data: enriched })
